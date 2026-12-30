@@ -1,0 +1,85 @@
+name: Build iOS unsigned IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download built web app and app icon
+        run: |
+          set -e
+          mkdir -p ios/www ios/MiaoChupian/Assets.xcassets/AppIcon.appiconset
+          curl -L --fail --silent --show-error -o ios/www/index.html 'https://4msnuu2e5z97y.doubao.link/spark/app/app_17mtm6hpmtn/runtime/api/v1/storage/object/bucket_aadlgftlxz6ju/1885962738339860.html'
+          curl -L --fail --silent --show-error -o ios/MiaoChupian/Assets.xcassets/AppIcon.appiconset/icon-1024.png 'https://4msnuu2e5z97y.doubao.link/spark/app/app_17mtm6hpmtn/runtime/api/v1/storage/object/bucket_aadlgftlxz6ju/1885962732353594.png'
+          ls -lh ios/www/index.html ios/MiaoChupian/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          test $(stat -f%z ios/www/index.html) -eq 407317
+          test $(stat -f%z ios/MiaoChupian/Assets.xcassets/AppIcon.appiconset/icon-1024.png) -eq 121575
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: |
+          set -e
+          xcodegen generate
+          ls -la
+          ls -la MiaoChupian
+
+      - name: Build unsigned iOS app
+        working-directory: ios
+        run: |
+          set -o pipefail
+          set -e
+          xcodebuild \
+            -project MiaoChupian.xcodeproj \
+            -scheme MiaoChupian \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build > build.log 2>&1 || { tail -160 build.log; exit 1; }
+          tail -30 build.log
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "APP_PATH=$APP_PATH"
+          test -n "$APP_PATH"
+          ls -la "$APP_PATH"
+          file "$APP_PATH/MiaoChupian"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :NSPhotoLibraryAddUsageDescription' "$APP_PATH/Info.plist"
+          test -f "$APP_PATH/www/index.html"
+          mkdir -p ipa/Payload
+          rm -rf ipa/Payload/*
+          cp -R "$APP_PATH" ipa/Payload/
+          (cd ipa && zip -qry ../秒出片-iPhone版-unsigned.ipa Payload)
+          ls -lh 秒出片-iPhone版-unsigned.ipa
+          unzip -l 秒出片-iPhone版-unsigned.ipa | head -25
+
+      - name: Publish unsigned IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: ios
+        run: |
+          set -e
+          gh release view ios-build >/dev/null 2>&1 || gh release create ios-build \
+            --title "秒出片 iPhone 未签名 IPA" \
+            --notes "iPhone 侧载用未签名包：Windows 电脑用 Sideloadly 登录 Apple ID 签名安装，免费账号 7 天需续签一次。"
+          gh release upload ios-build "秒出片-iPhone版-unsigned.ipa" --clobber
+          gh release view ios-build --json url,assets --jq '{url: .url, assets: [.assets[].url]}'
